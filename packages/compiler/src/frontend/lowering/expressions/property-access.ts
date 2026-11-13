@@ -208,6 +208,7 @@ import {
   fenceEarlyNsMemberRef,
   nodeUndefinedGlobalName,
   nsMemberIdentOf,
+  nsReceiverEffect,
   nsUndefRead,
 } from "../lower-namespaces.js";
 import { fenceExpandoRead } from "../lower-expando.js";
@@ -1080,7 +1081,11 @@ export function lowerPropertyAccessExpr(
     if (nsMember) {
       const memberSym = lowerer.checker.getSymbolAtLocation(nsMember);
       if (memberSym) fenceEarlyNsMemberRef(lowerer, expr, memberSym);
-      return lowerExpr(lowerer, nsMember);
+      // A receiver that does work (`(await import("./m")).x`) runs before
+      // the member reads the export's storage.
+      const effect = nsReceiverEffect(lowerer, expr);
+      const member = lowerExpr(lowerer, nsMember);
+      return effect === null ? member : { kind: "seqExpr", stmts: [effect], result: member, type: member.type, loc };
     }
     // Expando function members (`foo.bar` after `foo.bar = 12`) read
     // through the closure's own-property table (the callable-member path

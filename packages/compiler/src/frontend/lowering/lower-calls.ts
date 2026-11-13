@@ -321,6 +321,7 @@ import {
   fenceEarlyAliasUse,
   fenceEarlyNsMemberRef,
   nsMemberIdentOf,
+  nsReceiverEffect,
   nsUndefRead,
 } from "./lower-namespaces.js";
 import { funduleMemberOf } from "./lower-fundule.js";
@@ -1798,45 +1799,14 @@ export function lowerCall(lowerer: Lowerer, expr: ts.CallExpression): IrExpr {
   ) {
     const nsMember = nsMemberIdentOf(lowerer, expr.expression);
     if (nsMember) {
-      // A builtin RE-EXPORT FACADE member (`import * as assert from
-      // "./facade.js"` over `export { ok } from "node:assert"` —
-      // a universal re-export facade): builtinMemberOf's alias chase
-      // resolves the builtin module/member, and the spokes own the call
-      // exactly as a direct builtin import. Ordinary user-module
-      // members answer null there and resolve below.
-      const facadeServed = lowerer.lowerNamespaceBuiltinCall(expr, expr.expression);
-      if (facadeServed) return facadeServed;
-      const memberSym = lowerer.checker.getSymbolAtLocation(nsMember);
-      if (memberSym) fenceEarlyNsMemberRef(lowerer, expr.expression, memberSym);
-      refuseModuleMemberThis(lowerer, expr, nsMember);
-      // A member of a function+namespace merge is an own property of the
-      // function object (lower-fundule.ts), and the qualified call reads
-      // that property as Node does: after `Object.assign(fmt, { helper })`
-      // or a write through an untyped alias, `fmt.helper()` runs the
-      // function the property holds now. The direct paths below name the
-      // declaration, so a merge member takes the call through its value.
-      const merged = funduleMemberOf(lowerer, lowerer.resolveValueSymbol(nsMember)) !== null;
-      const generic = merged ? null : lowerer.genericFnOf(nsMember);
-      if (generic) return lowerer.lowerGenericCall(expr, generic);
-      const sig = merged ? null : lowerer.fnSigOf(nsMember);
-      if (sig) {
-        lowerer.noteEdge(sig.name);
-        const args = lowerer.completeArgs(expr.arguments.nodes, sig.params, loc, expr);
-        return reconcileOverloadReturn(lowerer, expr, {
-          kind: "call",
-          callee: sig.name,
-          args,
-          type: sig.returnType,
-          loc,
-        });
+      // A receiver that does work (`(await import("./m")).f()`) runs before
+      // the call, whose callee names the export directly.
+      const effect = nsReceiverEffect(lowerer, expr.expression);
+      if (effect !== null) {
+        const call = lowerNsMemberCall(lowerer, expr as NsMemberCall, nsMember, loc);
+        return { kind: "seqExpr", stmts: [effect], result: call, type: call.type, loc };
       }
-      const callee = lowerer.lowerExpr(nsMember);
-      const checked = lowerCheckedCallableValue(lowerer, expr, callee, loc);
-      if (checked) return checked;
-      if (callee.type.kind !== "func")
-        lowerer.badType(expr.expression, lowerer.typeOf(expr.expression));
-      const args = completeFuncValueArgs(lowerer, expr, callee.type, loc);
-      return { kind: "callValue", callee, args, type: callee.type.ret, loc };
+      return lowerNsMemberCall(lowerer, expr as NsMemberCall, nsMember, loc);
     }
     // An AMBIENT namespace callee (`M.f()` where only `declare
     // namespace M` exists): Node evaluates the callee first and throws
@@ -14560,4 +14530,55 @@ export function lowerBase64Call(
     type: STRING,
     loc,
   };
+}
+
+type NsMemberCall = ts.CallExpression & { expression: ts.PropertyAccessExpression };
+
+/** A call of a namespace member (`ns.f()`, `N.A.f()`): the member resolves
+ * like a bare identifier (lowerCall's namespace branch). */
+function lowerNsMemberCall(
+  lowerer: Lowerer,
+  expr: NsMemberCall,
+  nsMember: ts.Identifier,
+  loc: ReturnType<typeof locOf>,
+): IrExpr {
+  // A builtin RE-EXPORT FACADE member (`import * as assert from
+  // "./facade.js"` over `export { ok } from "node:assert"` —
+  // a universal re-export facade): builtinMemberOf's alias chase
+  // resolves the builtin module/member, and the spokes own the call
+  // exactly as a direct builtin import. Ordinary user-module
+  // members answer null there and resolve below.
+  const facadeServed = lowerer.lowerNamespaceBuiltinCall(expr, expr.expression);
+  if (facadeServed) return facadeServed;
+  const memberSym = lowerer.checker.getSymbolAtLocation(nsMember);
+  if (memberSym) fenceEarlyNsMemberRef(lowerer, expr.expression, memberSym);
+  refuseModuleMemberThis(lowerer, expr, nsMember);
+  // A member of a function+namespace merge is an own property of the
+  // function object (lower-fundule.ts), and the qualified call reads
+  // that property as Node does: after `Object.assign(fmt, { helper })`
+  // or a write through an untyped alias, `fmt.helper()` runs the
+  // function the property holds now. The direct paths below name the
+  // declaration, so a merge member takes the call through its value.
+  const merged = funduleMemberOf(lowerer, lowerer.resolveValueSymbol(nsMember)) !== null;
+  const generic = merged ? null : lowerer.genericFnOf(nsMember);
+  if (generic) return lowerer.lowerGenericCall(expr, generic);
+  const sig = merged ? null : lowerer.fnSigOf(nsMember);
+  if (sig) {
+    lowerer.noteEdge(sig.name);
+    const args = lowerer.completeArgs(expr.arguments.nodes, sig.params, loc, expr);
+    return reconcileOverloadReturn(lowerer, expr, {
+      kind: "call",
+      callee: sig.name,
+      args,
+      type: sig.returnType,
+      loc,
+    });
+  }
+  const callee = lowerer.lowerExpr(nsMember);
+  const checked = lowerCheckedCallableValue(lowerer, expr, callee, loc);
+  if (checked) return checked;
+  if (callee.type.kind !== "func")
+    lowerer.badType(expr.expression, lowerer.typeOf(expr.expression));
+  const args = completeFuncValueArgs(lowerer, expr, callee.type, loc);
+  return { kind: "callValue", callee, args, type: callee.type.ret, loc };
 }

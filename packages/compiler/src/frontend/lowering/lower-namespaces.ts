@@ -46,6 +46,7 @@ import { isIslandImportBinding } from "./lower-node-island.js";
 import { funduleFunctionOf, funduleMemberOf, lowerFunduleMemberValue } from "./lower-fundule.js";
 import type { FileParts } from "./lower-modules.js";
 import { isCjsJsFile, isJsSourceFile, locOf } from "../program.js";
+import { withoutParenthesesAssertionsNonNull } from "../outer-expressions.js";
 import { F64, type IrExpr, type IrStmt, type IrType, STRING } from "../../ir/ir.js";
 import { COMMONJS_MODULE_BINDINGS } from "../builtin-modules.js";
 import { nodeGlobalKind } from "./node-values.js";
@@ -509,6 +510,22 @@ export function nsMemberIdentOf(
   if (nsBlockKindOfSymbol(lowerer, memberSym) !== null) return access.name;
   if (moduleNsSourceFileOf(lowerer, access.expression) !== null) return access.name;
   return null;
+}
+
+/** The statement that evaluates a namespace member access's receiver for
+ * its effects, or null when the receiver is a plain reference. A member read
+ * through a namespace lowers like the bare export (nsMemberIdentOf), which
+ * names the export's storage without the receiver; a receiver that does
+ * work — `(await import("./mod")).run`, where the await evaluates the module
+ * — must still run first, or the read meets the export before its
+ * initializer (Node's TDZ ReferenceError for a module that has not run). */
+export function nsReceiverEffect(lowerer: Lowerer, access: ts.PropertyAccessExpression): IrStmt | null {
+  let receiver: ts.Expression = withoutParenthesesAssertionsNonNull(access.expression);
+  while (ts.isPropertyAccessExpression(receiver) && receiver.questionDotToken === undefined) {
+    receiver = withoutParenthesesAssertionsNonNull(receiver.expression);
+  }
+  if (ts.isIdentifier(receiver) || receiver.kind === ts.SyntaxKind.ThisKeyword) return null;
+  return lowerer.lowerExprStatement(access.expression);
 }
 
 /** The ROOT identifier of a qualifier chain that denotes a user-file
