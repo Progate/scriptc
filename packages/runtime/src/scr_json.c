@@ -21534,6 +21534,22 @@ static ScrDyn *scr_ffi_memory_call(ScrClosure *closure, ScrDyn *const *args, siz
     scr_bytes_release(bytes);
     return result;
   }
+  if (method == 4) {
+    /* scriptc's own: the address of a SharedArrayBuffer's storage, or of a
+     * view's bytes over one. The storage never moves (a growable buffer
+     * reserves its maximum), and stays allocated while any buffer or view over
+     * it is alive: native code must stop using the address before then. */
+    ScrBytes *bytes = value->kind == SCR_DYN_BYTES ? value->v.bytes :
+      scr_shared_array_buffer_is(value) ? value->v.handle.ptr : NULL;
+    if (!bytes || !bytes->shared) {
+      scr_dyn_arg_type_fail("source", "a SharedArrayBuffer or a view over one", value);
+      return NULL;
+    }
+    ScrBigInt *pointer = scr_bigint_from_pointer(bytes->data);
+    ScrDyn *result = scr_dyn_new_bigint(pointer);
+    scr_bigint_release(pointer);
+    return result;
+  }
   ScrDyn *catalog = scr_box_get_ref(closure->caps[1]);
   ScrDyn *result = scr_ffi_open(catalog, value, argc > 1 ? args[1] : NULL);
   scr_dyn_release(catalog);
@@ -21550,11 +21566,12 @@ static void scr_ffi_module_cleanup(void) {
 ScrDyn *scr_ffi_memory_module(ScrDyn *catalog) {
   if (scr_ffi_module_value) return scr_dyn_retain(scr_ffi_module_value);
   ScrDyn *module = scr_dyn_new_obj();
-  /* toSharedArrayBuffer is scriptc's own: a SharedArrayBuffer over foreign
-   * memory, which workers share by reference (scr_bytes_new_shared_foreign). */
-  const char *names[] = {"getRawPointer", "toArrayBuffer", "dlopen", "toSharedArrayBuffer"};
-  static const uint32_t arities[] = {1, 3, 2, 2};
-  for (size_t i = 0; i < 4; i++) {
+  /* toSharedArrayBuffer and getSharedPointer are scriptc's own: a
+   * SharedArrayBuffer over foreign memory, which workers share by reference
+   * (scr_bytes_new_shared_foreign), and the address of shared storage. */
+  const char *names[] = {"getRawPointer", "toArrayBuffer", "dlopen", "toSharedArrayBuffer", "getSharedPointer"};
+  static const uint32_t arities[] = {1, 3, 2, 2, 1};
+  for (size_t i = 0; i < 5; i++) {
     ScrClosure *closure = scr_closure_new(NULL, 2);
     closure->caps[0] = scr_box_new(SCR_BOX_F64);
     scr_box_set_f64(closure->caps[0], (double)i);
