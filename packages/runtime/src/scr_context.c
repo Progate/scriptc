@@ -430,6 +430,11 @@ void scr_stack_guard_set(uintptr_t guard) {
 }
 
 uintptr_t scr_stack_guard_get(void) { return scr_stack_guard; }
+#else
+/* The running stack's guard for C linked into the program (an embedder's interpreter that switches stacks
+ * checks against it). Darwin worker executables define it above with the thread-specific-data slot */
+uintptr_t scr_stack_guard_get(void);
+uintptr_t scr_stack_guard_get(void) { return scr_stack_guard; }
 #endif
 
 void scr_stack_guard_init(void) {
